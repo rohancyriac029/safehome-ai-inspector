@@ -13,25 +13,50 @@ EMBEDDING_MODEL = "snowflake-arctic-embed-m"
 SIMILARITY_THRESHOLD = 0.4
 GHOST_MODE_PASSES = 3
 
-# --- SNOWFLAKE CONNECTION (External) ---
-@st.cache_resource
-def get_snowflake_session():
-    """Create Snowflake session from Streamlit secrets."""
-    try:
-        connection_params = {
-            "account": st.secrets["snowflake"]["account"],
-            "user": st.secrets["snowflake"]["user"],
-            "password": st.secrets["snowflake"]["password"],
-            "warehouse": st.secrets["snowflake"]["warehouse"],
-            "database": st.secrets["snowflake"]["database"],
-            "schema": st.secrets["snowflake"]["schema"],
-            "role": st.secrets["snowflake"]["role"],
-        }
-        return Session.builder.configs(connection_params).create()
-    except Exception as e:
-        st.error(f"❌ Failed to connect to Snowflake: {str(e)}")
-        st.stop()
+# --- SNOWFLAKE CONNECTION (External with Auto-Reconnect) ---
+def create_snowflake_session():
+    """Create a new Snowflake session from Streamlit secrets."""
+    connection_params = {
+        "account": st.secrets["snowflake"]["account"],
+        "user": st.secrets["snowflake"]["user"],
+        "password": st.secrets["snowflake"]["password"],
+        "warehouse": st.secrets["snowflake"]["warehouse"],
+        "database": st.secrets["snowflake"]["database"],
+        "schema": st.secrets["snowflake"]["schema"],
+        "role": st.secrets["snowflake"]["role"],
+    }
+    return Session.builder.configs(connection_params).create()
 
+def get_snowflake_session():
+    """Get or create Snowflake session with auto-reconnect on expiration."""
+    # Initialize session in session_state if not exists
+    if 'snowflake_session' not in st.session_state:
+        try:
+            st.session_state.snowflake_session = create_snowflake_session()
+        except Exception as e:
+            st.error(f"❌ Failed to connect to Snowflake: {str(e)}")
+            st.stop()
+    
+    # Test if session is still valid, reconnect if expired
+    try:
+        # Simple query to test connection
+        st.session_state.snowflake_session.sql("SELECT 1").collect()
+    except Exception as e:
+        error_msg = str(e).lower()
+        if 'expired' in error_msg or 'authentication' in error_msg or '390114' in str(e):
+            # Session expired - create new one
+            try:
+                st.session_state.snowflake_session = create_snowflake_session()
+            except Exception as reconnect_error:
+                st.error(f"❌ Failed to reconnect to Snowflake: {str(reconnect_error)}")
+                st.stop()
+        else:
+            st.error(f"❌ Snowflake connection error: {str(e)}")
+            st.stop()
+    
+    return st.session_state.snowflake_session
+
+# Get session (will auto-reconnect if needed)
 session = get_snowflake_session()
 
 # --- SESSION STATE INITIALIZATION ---
@@ -285,7 +310,7 @@ with col1:
 
 if uploaded_file:
     with col1:
-        st.image(uploaded_file, caption="Input Stream", use_container_width=True)
+        st.image(uploaded_file, caption="Input Stream", width="stretch")
     
     ext = uploaded_file.name.rsplit('.', 1)[-1].lower()
     if ext not in ['png', 'jpg', 'jpeg', 'webp']:
